@@ -84,6 +84,53 @@ add_executable(fft fft.c)
 add_executable(gcd gcd.c)
 add_executable(hello hello.c)
 add_executable(mt-hello mt-hello.c)
+# NE16 smoke tests: one 1x1 and one 3x3 convolution through the driver.
+add_executable(ne16-conv ne16-conv.c ne16_driver.c)
+add_executable(ne16-conv3x3 ne16-conv3x3.c ne16_driver.c)
+
+# NE16 vs Gemmini layer suite. NE16 runs each layer through DORY's generated
+# tiling (tests/ne16-dory-suite, imported by
+# generators/ne16/scripts/import-dory-ne16-suite.py) as
+# ne16-dory-suite-<layer>-serial (DMA idle while NE16 computes: compute time)
+# and ne16-dory-suite-<layer>-load-first (overlapped: end to end). Gemmini runs
+# the same layers with its own tiler as gemmini-compare-<layer>.
+set(NE16_DORY_SUITE_LAYERS dory48 r8_conv1 r8_stack1 r8_stack2 r8_widen r8_stack3
+    mn_pw2 mn_pw5 mn_pw7 ad_fc_in ad_fc_out fc_768)
+foreach(layer ${NE16_DORY_SUITE_LAYERS})
+  foreach(schedule_pair "serial;0" "load-first;1")
+    list(GET schedule_pair 0 schedule)
+    list(GET schedule_pair 1 schedule_id)
+    set(target ne16-dory-suite-${layer}-${schedule})
+    add_executable(${target}
+        ne16-dory-suite.c
+        ne16-dory-suite/recorder.c
+        ne16-dory-suite/${layer}/layer_data.c
+        ne16_driver.c
+        ne16_dma.c
+        dory_ne16_compat/pulp_nnx.c
+        dory_ne16_compat/pulp_nnx_util.c
+        dory_ne16_compat/dory_dma.c
+        dory_ne16_compat/dory_pipeline.c)
+    target_include_directories(${target} BEFORE PRIVATE
+        dory_ne16_compat
+        ne16-dory-suite/${layer}
+        ne16-dory-suite
+        ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(${target} SYSTEM PRIVATE
+        ne16-dory-generated-layer/upstream/inc)
+    target_compile_definitions(${target} PRIVATE DORY_SUITE_SCHEDULE=${schedule_id})
+    target_compile_options(${target} PRIVATE -include stdio.h)
+  endforeach()
+  add_executable(gemmini-compare-${layer}
+      gemmini-compare.c
+      accel-compare/${layer}_gemmini.c)
+  target_include_directories(gemmini-compare-${layer} PRIVATE
+      accel-compare
+      ${CMAKE_CURRENT_SOURCE_DIR}/../generators/gemmini/software/gemmini-rocc-tests)
+  target_compile_definitions(gemmini-compare-${layer} PRIVATE BAREMETAL)
+  target_compile_options(gemmini-compare-${layer} PRIVATE -w)
+  target_link_libraries(gemmini-compare-${layer} m)
+endforeach()
 add_executable(symmetric symmetric.c)
 add_executable(ctc-test ctc-test.c)
 add_executable(multi-ctc-test multi-ctc-test.c)
@@ -129,6 +176,8 @@ add_dump_target(symmetric)
 add_dump_target(ctc-test)
 add_dump_target(multi-ctc-test)
 add_dump_target(triple-chiplet)
+add_dump_target(ne16-conv)
+add_dump_target(ne16-conv3x3)
 
 
 # Add custom command to generate spiflash.img from spiflash.py
